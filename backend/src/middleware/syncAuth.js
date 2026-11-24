@@ -2,7 +2,7 @@ const pool = require('../config/db');
 
 module.exports = async function authenticateSync(req, res, next) {
   const apiKey = req.headers['x-api-key'];
-  const licenseKey = req.headers['x-license-key'] || (apiKey && apiKey.startsWith('AAHAR_SYNC_') ? apiKey : null);
+  const licenseKey = req.headers['x-license-key'] || (apiKey && (apiKey.startsWith('AAHAR_SYNC_') || apiKey.startsWith('AH-LIC-')) ? apiKey : null);
   const restaurantId = req.headers['x-restaurant-id'];
 
   if (!apiKey && !licenseKey) {
