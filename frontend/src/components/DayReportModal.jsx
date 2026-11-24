@@ -68,7 +68,9 @@ export const DayReportModal = ({
     };
   }, [selectedDate, restaurantId]);
 
-  const activeSummary = reportData ? reportData.summary : (summary || {});
+  const activeSummary = (reportData && reportData.summary && (Number(reportData.summary.total_bills) > 0 || Number(reportData.summary.total_revenue) > 0))
+    ? reportData.summary
+    : (summary && (Number(summary.total_bills) > 0 || Number(summary.total_revenue) > 0) ? summary : (reportData?.summary || summary || {}));
   const activeTopItems = (reportData && Array.isArray(reportData.top_selling_items) && reportData.top_selling_items.length > 0)
     ? reportData.top_selling_items
     : (topSellingItems || []);

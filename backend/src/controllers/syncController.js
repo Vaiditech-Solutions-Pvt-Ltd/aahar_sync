@@ -191,51 +191,92 @@ exports.getHistoricalReport = async (req, res) => {
       [restaurantId]
     );
 
+    // Fallback to Live Ingested Snapshot from Local POS (Zero Server Database Dependency)
+    let finalSummary = {
+      date,
+      total_bills: totalBills,
+      total_revenue: totalRevenue,
+      total_discount: totalDiscount,
+      total_tax: totalTax,
+      payment_modes: pmRows.map(r => ({ payment_mode: r.payment_mode, amount: parseFloat(r.amount) })),
+    };
+    let finalTopItems = itemRows.map(r => ({
+      item_name: r.item_name,
+      qty: parseFloat(r.total_qty),
+      revenue: parseFloat(r.total_revenue)
+    }));
+    let finalSettlements = settlementRows.map(s => {
+      const isDue = parseFloat(s.balance_amount) > 0;
+      return {
+        id: s.id,
+        order_id: s.order_id,
+        invoice_no: s.invoice_no,
+        table_name: s.table_name,
+        amount: parseFloat(s.amount),
+        balance_amount: parseFloat(s.balance_amount),
+        settled_at: s.settled_at,
+        settled_by: s.settled_by,
+        settlement_type: isDue ? 'Due / Credit' : s.payment_mode,
+        is_due: isDue,
+      };
+    });
+    let finalVoids = voidRows.map(v => ({
+      id: 'kot_' + v.id,
+      order_id: v.order_id,
+      table_name: v.table_name,
+      staff_name: v.staff_name,
+      modified_on: v.modified_on,
+      void_amount: parseFloat(v.void_amount),
+      item_name: v.item_name,
+      qty: parseFloat(v.qty),
+      price: parseFloat(v.price),
+      items_removed: JSON.stringify([{ item_name: v.item_name, qty: parseFloat(v.qty), price: parseFloat(v.price) }]),
+      reason: 'KOT Void / Removed Before Bill',
+    }));
+
+    const currentState = syncService.getLatestState(restaurantId);
+    if (currentState && currentState.payload) {
+      const snap = currentState.payload;
+      const snapSummary = snap.today_summary || {};
+      const snapDate = snapSummary.date || '';
+
+      // If server DB returned 0 bills OR no rows found, use the rich snapshot from Local POS!
+      if (totalBills === 0 && snapSummary.total_bills > 0) {
+        finalSummary = {
+          date: snapDate || date,
+          total_bills: parseInt(snapSummary.total_bills || 0, 10),
+          total_revenue: parseFloat(snapSummary.total_revenue || 0),
+          total_discount: parseFloat(snapSummary.total_discount || 0),
+          total_tax: parseFloat(snapSummary.total_tax || 0),
+          payment_modes: snapSummary.payment_modes || [],
+        };
+      }
+
+      if (finalTopItems.length === 0 && Array.isArray(snap.top_selling_items) && snap.top_selling_items.length > 0) {
+        finalTopItems = snap.top_selling_items.map(it => ({
+          item_name: it.item_name,
+          qty: parseFloat(it.qty || it.total_qty || 0),
+          revenue: parseFloat(it.revenue || it.total_revenue || 0),
+        }));
+      }
+
+      if (finalSettlements.length === 0 && Array.isArray(snap.recent_settlements) && snap.recent_settlements.length > 0) {
+        finalSettlements = snap.recent_settlements;
+      }
+
+      if (finalVoids.length === 0 && Array.isArray(snap.audit_alerts) && snap.audit_alerts.length > 0) {
+        finalVoids = snap.audit_alerts;
+      }
+    }
+
     return res.status(200).json({
       status: 'OK',
       restaurantId,
-      date,
-      summary: {
-        date,
-        total_bills: totalBills,
-        total_revenue: totalRevenue,
-        total_discount: totalDiscount,
-        total_tax: totalTax,
-        payment_modes: pmRows.map(r => ({ payment_mode: r.payment_mode, amount: parseFloat(r.amount) })),
-      },
-      top_selling_items: itemRows.map(r => ({
-        item_name: r.item_name,
-        qty: parseFloat(r.total_qty),
-        revenue: parseFloat(r.total_revenue)
-      })),
-      settlements: settlementRows.map(s => {
-        const isDue = parseFloat(s.balance_amount) > 0;
-        return {
-          id: s.id,
-          order_id: s.order_id,
-          invoice_no: s.invoice_no,
-          table_name: s.table_name,
-          amount: parseFloat(s.amount),
-          balance_amount: parseFloat(s.balance_amount),
-          settled_at: s.settled_at,
-          settled_by: s.settled_by,
-          settlement_type: isDue ? 'Due / Credit' : s.payment_mode,
-          is_due: isDue,
-        };
-      }),
-      voids: voidRows.map(v => ({
-        id: 'kot_' + v.id,
-        order_id: v.order_id,
-        table_name: v.table_name,
-        staff_name: v.staff_name,
-        modified_on: v.modified_on,
-        void_amount: parseFloat(v.void_amount),
-        item_name: v.item_name,
-        qty: parseFloat(v.qty),
-        price: parseFloat(v.price),
-        items_removed: JSON.stringify([{ item_name: v.item_name, qty: parseFloat(v.qty), price: parseFloat(v.price) }]),
-        reason: 'KOT Void / Removed Before Bill',
-      })),
+      date: finalSummary.date || date,
+      summary: finalSummary,
+      top_selling_items: finalTopItems,
+      settlements: finalSettlements,
+      voids: finalVoids,
       day_end_status: dayEndRows[0] || { is_closed: 0 },
       available_dates: availableDates.map(d => ({
         date: d.dt ? new Date(d.dt).toISOString().substring(0, 10) : '',
