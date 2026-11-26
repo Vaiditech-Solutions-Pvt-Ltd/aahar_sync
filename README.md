@@ -1,167 +1,288 @@
 # AaharIN Cloud Sync & Real-Time Owner Companion
 
-> **High-Performance, Zero-Latency Real-Time Operations Companion & Multi-Tenant Dashboard for AaharIN POS.**
+> **High-Performance, Zero-Latency Real-Time Operations Companion & Multi-Tenant Dashboard for AaharIN POS.**  
+> **Architecture Pattern:** Edge-to-Cloud Relay (Zero Central Server Database Dependency).
 
 ---
 
-## 1. Executive Summary & Project Purpose
+## Table of Contents
+1. [Executive Summary & Purpose](#1-executive-summary--purpose)
+2. [Edge-to-Cloud Relay Architecture (Option 1)](#2-edge-to-cloud-relay-architecture-option-1)
+3. [Local DB Aggregation: 7 Tables to Single JSON Row](#3-local-db-aggregation-7-tables-to-single-json-row)
+4. [Master Vendor PIN & License Key Security](#4-master-vendor-pin--license-key-security)
+5. [Auto-Provisioning & Edge Authentication Handshake](#5-auto-provisioning--edge-authentication-handshake)
+6. [Core Technical Pillars & Latency Guarantees](#6-core-technical-pillars--latency-guarantees)
+7. [Tech Stack Breakdown](#7-tech-stack-breakdown)
+8. [Directory & Repository Structure](#8-directory--repository-structure)
+9. [Local POS Database Schema & Hooks](#9-local-pos-database-schema--hooks)
+10. [Step-by-Step Developer Setup Guide](#10-step-by-step-developer-setup-guide)
+11. [API Reference & Real-Time SSE Stream](#11-api-reference--real-time-sse-stream)
+12. [PWA Mobile Installation (Android & iOS)](#12-pwa-mobile-installation-android--ios)
+13. [Production Deployment & Systemd Service](#13-production-deployment--systemd-service)
+14. [Troubleshooting & FAQ](#14-troubleshooting--faq)
+
+---
+
+## 1. Executive Summary & Purpose
 
 ### Why this project was built:
-**AaharIN POS** runs across multiple restaurants in a **hybrid deployment model**:
-1. **Cloud-Hosted Instances:** Runs online on central cloud VPS/servers.
-2. **Local Desktop Installations:** Runs offline on Windows PCs / local EXEs inside restaurants to ensure uninterrupted 0ms thermal receipt and KOT printing regardless of internet stability.
-
-Restaurant owners needed a unified, mobile-first companion to view their **live restaurant operations from anywhere in the world** — live table occupancy, running orders, bill status, anti-theft cancellation/void audits, drawer cash balance, and historical daily sales reports.
+**AaharIN POS** operates in a **hybrid deployment model**:
+1. **Local Desktop Installations (Edge):** Runs offline on Windows PCs / local EXEs inside restaurants to ensure uninterrupted 0ms thermal receipt and KOT printing regardless of internet stability.
+2. **Real-Time Owner Companion (Cloud):** A mobile-first Progressive Web App (PWA) allowing restaurant owners to view **live restaurant operations from anywhere in the world** — live table occupancy, running orders, bill status, anti-theft cancellation/void audits, drawer cash balance, and historical daily sales reports.
 
 ### The Engineering Challenge:
-A restaurant billing counter during rush hours (lunch/dinner rush) cannot afford even a 100ms lag. Traditional polling or synchronous API webhooks would freeze the cashier's screen whenever the restaurant's internet is slow or unstable.
+A restaurant billing counter during rush hours cannot afford even a 100ms lag. Traditional synchronous cloud API webhooks would freeze the cashier's screen whenever the restaurant's internet is slow or unstable. Furthermore, replicating 100+ relational database tables to a central cloud server introduces massive migration overhead, schema sync issues, and vendor database maintenance costs.
 
-### The Solution:
-A **Zero-Latency Asynchronous Snapshot Architecture**:
-- POS billing code executes in **< 0.1ms** by simply toggling a single local flag (`dirty = 1`).
-- An independent background daemon aggregates and pushes encrypted snapshots to a high-concurrency Node.js cloud ingestion hub.
-- The cloud hub streams updates to owners via **Server-Sent Events (SSE)** in `< 100ms`.
-- Fully installable on Android and iOS as a standalone **Progressive Web App (PWA)**.
+### The Solution: Edge-to-Cloud Relay (Option 1)
+- **Local POS is the Authoritative Master:** All billing transactions, orders, and voids happen exclusively on the local edge MySQL database.
+- **Microsecond Dirty Flag:** POS billing code executes in **< 0.1ms** by simply toggling a single local flag (`dirty = 1`).
+- **Single-Row Snapshot Aggregation:** A background daemon compiles 7 key local tables into a single JSON snapshot (~25 KB) in `vaidi_cloud_sync_state`.
+- **Zero Central DB Dependency:** The central cloud backend acts as an **In-Memory State Relay & SSE Broadcast Hub**. It does not require mirror tables for orders, items, or bills.
+- **Auto-Provisioning Authentication:** Owner login credentials are automatically extracted from the local POS snapshot and verified in cloud memory, eliminating manual cloud account creation.
 
 ---
 
-## 2. Architecture & Data Flow
+## 2. Edge-to-Cloud Relay Architecture (Option 1)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                   RESTAURANT PREMISES                                  │
+│                              RESTAURANT PREMISES (EDGE / POS)                          │
 │                                                                                        │
-│  [ Waiter / Captain ]  ──▶  KOT Punch                                                  │
-│  [ Cashier POS ]       ──▶  Print Bill / Settle Payment                                │
-│                                  │                                                     │
-│                                  ▼                                                     │
-│                ┌──────────────────────────────────┐                                    │
-│                │  Local MySQL Database (AaharIN)  │                                    │
-│                │  - vaidi_order_billing           │                                    │
-│                │  - vaidi_order_items             │                                    │
-│                │  - vaidi_cloud_sync_state        │◀── CloudSyncHelper::markDirty()    │
-│                └──────────────────────────────────┘    (Execution time: < 0.1ms)       │
-│                                  ▲                                                     │
-│                                  │ (Reads when dirty=1)                                │
-│                ┌──────────────────────────────────┐                                    │
-│                │  Background Daemon Worker        │                                    │
-│                │  (php yii cloud-sync/watch)      │                                    │
-│                └─────────────────┬────────────────┘                                    │
-└──────────────────────────────────┼─────────────────────────────────────────────────────┘
-                                   │ HTTPS POST (cURL / Delta MD5 Hash)
-                                   ▼
+│  [ Cashier / Waiter ] ──▶ Punch KOT / Settle Bill / Void Item                          │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│                    ┌──────────────────────────────────┐                                │
+│                    │     7 Local MySQL Tables         │                                │
+│                    │  (Bills, Items, Tables, etc.)    │                                │
+│                    └─────────────────┬────────────────┘                                │
+│                                      │ CloudSyncHelper::markDirty() (< 0.1ms)          │
+│                                      ▼                                                 │
+│                    ┌──────────────────────────────────┐                                │
+│                    │   vaidi_cloud_sync_state         │                                │
+│                    │   (Single Row: payload_json)     │                                │
+│                    └─────────────────┬────────────────┘                                │
+│                                      │                                                 │
+│                                      ▼ Read (when dirty=1)                             │
+│                    ┌──────────────────────────────────┐                                │
+│                    │   Background Daemon Worker       │                                │
+│                    │   (php yii cloud-sync/watch)     │                                │
+│                    └─────────────────┬────────────────┘                                │
+└──────────────────────────────────────┼─────────────────────────────────────────────────┘
+                                       │ HTTPS POST /api/v1/sync/push
+                                       │ (Header: x-api-key: AH-LIC-XXXXXXXXXXXX)
+                                       │ (Payload: ~25 KB Compressed JSON Snapshot)
+                                       ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                              CENTRAL CLOUD INFRASTRUCTURE                              │
+│                        CENTRAL CLOUD RELAY (NO CENTRAL DB DEPENDENCY)                  │
 │                                                                                        │
-│                ┌──────────────────────────────────┐                                    │
-│                │  AaharCloud Backend (Node.js)    │                                    │
-│                │  - Ingestion Hub & Auth Guard    │                                    │
-│                │  - Live State Memory Store       │                                    │
-│                │  - Multi-Tenant Room Isolation   │                                    │
-│                └─────────────────┬────────────────┘                                    │
-│                                  │                                                     │
-│                                  │ Real-Time SSE Stream (Server-Sent Events)           │
-│                                  ▼                                                     │
-│                ┌──────────────────────────────────┐                                    │
-│                │  Owner Companion Dashboard (PWA) │                                    │
-│                │  - React 18 + Tailwind + Motion  │                                    │
-│                │  - Real-Time Table Floor Map     │                                    │
-│                │  - Today's Net Revenue & Cash    │                                    │
-│                │  - Date-wise Business Audits     │                                    │
-│                │  - Loss Prevention Void Chime    │                                    │
-│                └──────────────────────────────────┘                                    │
+│                    ┌──────────────────────────────────┐                                │
+│                    │   Node.js Cloud Ingestion Hub    │                                │
+│                    │   - In-Memory State Cache        │                                │
+│                    │   - Edge Auth Handshake Store    │                                │
+│                    │   - Multi-Tenant Room Isolation  │                                │
+│                    └─────────────────┬────────────────┘                                │
+│                                      │                                                 │
+│                                      │ Real-Time Server-Sent Events (SSE) (< 50ms)     │
+│                                      ▼                                                 │
+│                    ┌──────────────────────────────────┐                                │
+│                    │  Owner Companion Dashboard (PWA) │                                │
+│                    │  - React 18 + Tailwind + Motion  │                                │
+│                    │  - Live Table Floor Map          │                                │
+│                    │  - Today's Net Revenue & Cash    │                                │
+│                    │  - Anti-Theft Void Audio Chime   │                                │
+│                    └──────────────────────────────────┘                                │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 3. Core Technical Pillars
+## 3. Local DB Aggregation: 7 Tables to Single JSON Row
 
-| Technical Principle | How it is Guaranteed in Code |
-| :--- | :--- |
-| **0ms POS Latency** | POS actions never make external HTTP calls. `CloudSyncHelper::markDirty()` only executes `UPDATE vaidi_cloud_sync_state SET dirty = 1`. Execution time is under `0.0001s`. |
-| **Fail-Safe & Offline-First** | All sync hooks are wrapped in `try { ... } catch (\Throwable $_) {}`. If the cloud server is down or the internet cable is cut, POS billing and printing continue at 100% speed with zero disruption. |
-| **Delta State Hashing** | If floor operations don't change, the worker computes an MD5 checksum of the payload. If the hash matches the cache, network transmission is skipped (`delta 0`). |
-| **Multi-Staff Concurrency** | Transactions and row-locks are managed locally by MySQL. Concurrently punched orders across multiple tables are consolidated by the background daemon into a single authoritative snapshot. |
-| **Multi-Tenant Isolation** | Every request enforces `restaurant_id` validation and JWT session scoping. Restaurant #1 cannot access or view data from Restaurant #4. |
+Instead of streaming dozens of separate table updates across the internet, the local POS background worker (`tools/sync_worker.php`) aggregates the following 7 core local tables into a consolidated snapshot:
+
+| # | Local Source Table | Data Extracted into Snapshot | Purpose in Companion App |
+|---|:---|:---|:---|
+| 1 | `vaidi_order_billing` | Net revenue, tax, discount, cash/card/UPI breakdown, settled bills | Today's sales KPI cards & Settlement breakdown |
+| 2 | `vaidi_order_items` | Running items, item quantities, prices, KOT status, voided items | Live Table order details & Anti-theft void logs |
+| 3 | `vaidi_table_master` | Table IDs, table numbers, seating capacity, active status | Visual Table Floor Map grid & occupancy badge |
+| 4 | `vaidi_category_master` & `vaidi_menu_item` | Category names, item names, food types (Veg/Non-Veg) | Human-readable item descriptions on bills/drawers |
+| 5 | `vaidi_restaurant_master` | Restaurant name, contact, currency, addon features, license key | Header branding, tenant verification, addon toggle |
+| 6 | `vaidi_user_details` & `vaidi_user_role` | Active owner/admin usernames, mobile numbers, BCrypt password hashes | **Zero-DB Auto-Provisioning** for owner login |
+| 7 | `vaidi_order_item_tax` | CGST, SGST, VAT amounts per order item | Tax summary & compliance audit verification |
+
+### The Overwrite Mechanism (`vaidi_cloud_sync_state`):
+The aggregated JSON payload is saved to the local table `vaidi_cloud_sync_state`:
+```sql
+INSERT INTO vaidi_cloud_sync_state 
+    (restaurant_id, payload_hash, payload_json, disabled, last_event, dirty, updated_at)
+VALUES 
+    (:rid, :hash, :json, :disabled, :event, 0, NOW())
+ON DUPLICATE KEY UPDATE 
+    payload_hash = VALUES(payload_hash),
+    payload_json = VALUES(payload_json),
+    disabled     = VALUES(disabled),
+    last_event   = VALUES(last_event),
+    dirty        = 0,
+    updated_at   = NOW();
+```
+
+> [!IMPORTANT]
+> **Zero Local Disk Bloat:**  
+> Every restaurant maintains **exactly one row** in `vaidi_cloud_sync_state`. The new snapshot completely replaces (overwrites) the old snapshot. The table does **not** append rows or grow in size, remaining strictly ~20 KB to 30 KB permanently.
 
 ---
 
-## 4. Tech Stack Breakdown
+## 4. Master Vendor PIN & License Key Security
+
+To ensure absolute commercial control over addon activation:
+
+### 1. Default-OFF Policy
+- For all restaurants, `FEATURE_CLOUD_SYNC_DASHBOARD` is set to `0` (Disabled) by default.
+- No license key is generated upon restaurant creation or database seeding.
+- `RestaurantFeatureHelper::isCloudSyncEnabled($restaurantId)` strictly requires:
+  1. Addon toggle active (`addon_features['cloud_sync_dashboard'] == 1`)
+  2. Non-empty, valid license key (`sync_license_key !== null`)
+
+### 2. 6-Digit Master Vendor PIN Gate
+- Aahar Admin (`/restaurant-master/update/:id` -> Addons Tab) protects License Key generation with a **Master Vendor PIN**: `151225`.
+- **Zero DB Trace:** The PIN is not stored in the database. It is hardcoded as a salted BCrypt hash inside `CloudSyncHelper::MASTER_VENDOR_PIN_HASH`.
+- **Zero UI Reset:** Only the authorized vendor administrator can enter the PIN to generate or rotate keys.
+- **Cryptographic License Key:** Validating the PIN generates a cryptographically secure key: `AH-LIC-` + 12 uppercase hexadecimal characters (e.g., `AH-LIC-C5A637092227`).
+
+```
+[ Aahar Admin UI ] 
+       │
+       ▼ Click "Generate / Rotate License Key"
+[ Modal Popup ] ──▶ Prompts for 6-digit Master PIN
+       │
+       ▼ POST /restaurant-master/generate-sync-key
+[ CloudSyncHelper::verifyMasterPin($pin) ]
+       │  (Verifies $pin against MASTER_VENDOR_PIN_HASH)
+       ├── Valid   ──▶ Generates `AH-LIC-XXXXXXXXXXXX` & saves to vaidi_restaurant_master
+       └── Invalid ──▶ Returns HTTP 403 Forbidden ("Invalid Master Vendor PIN")
+```
+
+---
+
+## 5. Auto-Provisioning & Edge Authentication Handshake
+
+Restaurant owners do not need to register on the cloud server. The system uses an **Edge-to-Cloud Auto-Provisioning Handshake**:
+
+```
+[ Local POS Database ]
+  vaidi_user_details (role: Owner / Admin)
+       │
+       ▼ Extracted by sync_worker.php
+[ JSON Snapshot Payload ]
+  "owner_accounts": [
+    { "mobile_number": "9893662000", "username": "punjabi_owner", "password_hash": "$2y$10$..." }
+  ]
+       │
+       ▼ Pushed to Cloud Hub (POST /api/v1/sync/push)
+[ Cloud Ingestion Service (syncService.js) ]
+  authStore.set("9893662000", { password_hash, restaurant_id, role_name })
+       │
+       ▼ Owner opens Companion PWA & logs in (mobile: 9893662000, password: ...)
+[ Cloud Auth Controller (authService.js) ]
+  1. Looks up credentials in Edge authStore
+  2. Verifies password against BCrypt hash from local POS
+  3. Issues JWT Token scoped to restaurant_id
+       │
+       ▼
+[ Owner Companion Dashboard: LIVE ACCESS GRANTED ]
+```
+
+### Instant Revocation:
+If the restaurant owner cancels their subscription or the feature is toggled OFF in Firm Master:
+1. `sync_worker.php` immediately generates a snapshot with `disabled: true`.
+2. The daemon pushes this payload to `/api/v1/sync/push`.
+3. The Cloud Hub marks the restaurant state as disabled and broadcasts the event via SSE.
+4. The Companion PWA instantly switches to a **"Cloud Sync Addon Disabled"** lock screen.
+
+---
+
+## 6. Core Technical Pillars & Latency Guarantees
+
+| Metric | Target | How It Is Guaranteed |
+| :--- | :--- | :--- |
+| **POS Billing Latency** | `< 0.1ms` | POS never makes external network calls. It only executes a single local query: `UPDATE vaidi_cloud_sync_state SET dirty = 1`. |
+| **Offline Resilience** | `100%` | If internet is down, POS continues printing and billing with 0ms delay. When internet reconnects, the background worker syncs the latest state automatically. |
+| **Edge-to-Cloud Latency** | `< 2.0s` | The continuous worker checks `dirty = 1` every 2 seconds. |
+| **Cloud-to-Dashboard Latency** | `< 50ms` | Cloud broadcasts updates to mobile devices via persistent Server-Sent Events (SSE). |
+| **Delta State Hashing** | Zero network waste | If floor state hasn't changed, an MD5 hash prevents redundant HTTP transmissions. |
+| **Central Storage Overhead** | Constant O(1) | In-memory relay caching; no redundant historical order rows stored on the central server. |
+
+---
+
+## 7. Tech Stack Breakdown
 
 ### Local POS Layer (`laragon/www/aaharin`)
-- **Language & Runtime:** PHP 8.3
+- **Runtime:** PHP 8.3 (CLI & FastCGI)
 - **Framework:** Yii2 (Console & Web)
-- **Database:** MySQL 8.0 (InnoDB, JSON storage)
-- **Background Daemon:** `CloudSyncController.php` (CLI Worker)
-- **Extraction Script:** `tools/sync_worker.php`
+- **Database:** MySQL 8.0 (InnoDB)
+- **Background Daemon:** `CloudSyncController.php` (CLI Watcher)
+- **Aggregator Engine:** `tools/sync_worker.php`
+- **Security & Feature Helpers:** `CloudSyncHelper.php` & `RestaurantFeatureHelper.php`
 
 ### Cloud Backend Layer (`aaharin-cloud/backend`)
 - **Runtime:** Node.js v24 LTS
 - **Server Framework:** Express.js 4.x
 - **Real-Time Engine:** Server-Sent Events (SSE) via `sseService.js`
-- **Database Driver:** `mysql2/promise` (Connection Pooling)
-- **Security:** JSON Web Tokens (JWT), API Keys, Helmet, CORS, Concurrency Guards
+- **Authentication:** Edge-Relay `authService.js` with BCrypt & JWT
+- **Security:** Helmet, CORS, Concurrency Guards, License Key Middleware (`syncAuth.js`)
 
 ### Frontend Companion & PWA Layer (`aaharin-cloud/frontend`)
-- **Framework:** React 18 (Hooks, Memoization, Error Boundaries)
-- **Bundler:** Vite 6 (Rollup + ESBuild)
+- **Framework:** React 18 (Hooks, Memoization)
+- **Bundler:** Vite 6
 - **Styling:** Tailwind CSS (Crisp light palette `#f6f8fb`, mobile-first responsive layout)
-- **Motion & UI Dynamics:** Framer Motion (Spring physics, layout transitions, modal reveals)
+- **Animations:** Framer Motion (Spring physics, layout transitions, modal reveals)
 - **Icons:** Lucide React
-- **PWA Capabilities:** Service Worker (`sw.js`), Web App Manifest (`manifest.webmanifest`), 1-tap Home Screen Install Prompt
+- **PWA Capabilities:** Service Worker (`sw.js`), Web App Manifest, 1-tap Home Screen Install Prompt
 - **Audio Engine:** Web Audio API (Synthesized anti-theft void alert chime)
 
 ---
 
-## 5. Repository & Directory Structure
+## 8. Directory & Repository Structure
 
 ```
 d:\VAIDITECH\
-├── aaharin\                                # Main AaharIN POS Project
-│   ├── apis\backend\controllers\           # API settlement hooks (ApiController.php)
-│   ├── apis\backend\models\                # Core billing hooks (Utility.php)
-│   ├── backend\controllers\                # Firm Master addon hooks (RestaurantMasterController.php)
-│   ├── common\components\                  # CloudSyncHelper.php & RestaurantFeatureHelper.php
-│   ├── console\config\main.php             # CLI Controller Map ('cloud-sync' routing)
-│   ├── console\controllers\                # CloudSyncController.php (Daemon watcher)
-│   ├── frontend\controllers\               # Web POS settlement hooks (CompletedOrdersController.php)
-│   └── tools\                              # sync_worker.php (Authoritative payload extractor)
+├── aaharin\                                # Main AaharIN POS (Edge)
+│   ├── backend\controllers\                # RestaurantMasterController.php (Key Generation API)
+│   ├── backend\views\restaurant-master\    # _addon_features_tab.php (Master PIN Modal & License UI)
+│   ├── common\components\                  # CloudSyncHelper.php (PIN verification & hashing)
+│   │                                       # RestaurantFeatureHelper.php (Default OFF toggle logic)
+│   ├── console\controllers\                # CloudSyncController.php (Daemon watcher CLI)
+│   └── tools\                              # sync_worker.php (Authoritative 7-table aggregator)
 │
 └── aaharin-cloud\                          # Cloud Sync Infrastructure
     ├── backend\                            # Cloud Ingestion API & Real-Time SSE Hub
     │   ├── src\
-    │   │   ├── config\                     # DB pool & environment config
     │   │   ├── controllers\                # syncController.js & authController.js
-    │   │   ├── middleware\                 # syncAuth.js & rateLimiter.js
-    │   │   ├── routes\                     # syncRoutes.js & authRoutes.js
-    │   │   ├── services\                   # syncService.js & sseService.js
+    │   │   ├── middleware\                 # syncAuth.js (Validates AH-LIC- keys)
+    │   │   ├── services\                   # syncService.js (authStore & live state memory)
+    │   │   │                               # authService.js (Edge-Relay fallback authentication)
+    │   │   │                               # sseService.js (Multi-tenant real-time streaming)
     │   │   └── server.js                   # Application entry point (Port 4000)
-    │   └── tests\                          # 4-stage automated verification test suite
+    │   └── tests\                          # Automated test suite (Unit, Integration, Edge-Relay)
     │
     └── frontend\                           # Mobile-First Owner Companion PWA
         ├── public\                         # PWA Manifest, Service Worker, App Icons
         │   ├── manifest.webmanifest
         │   ├── sw.js
-        │   ├── icon-192.png
-        │   ├── icon-512.png
-        │   └── icon-maskable.png
+        │   └── icon-192.png / icon-512.png
         ├── src\
         │   ├── components\                 # Header, BottomNav, OrderDrawer, DayReportModal
         │   ├── services\                   # api.js, audioChime.js
         │   ├── views\                      # TablesView, HistoryView, AlertsView, LoginView
-        │   ├── App.jsx                     # Core application orchestrator
-        │   └── main.jsx                    # PWA service worker registration
-        ├── index.html                      # PWA meta headers & font preconnects
+        │   └── App.jsx                     # Application orchestrator & SSE listener
         └── vite.config.js                  # Vite build configuration (Port 3000)
 ```
 
 ---
 
-## 6. Database Schema & Hook Points
+## 9. Local POS Database Schema & Hooks
 
-### 1. Snapshot State Table (`vaidi_cloud_sync_state`)
-Created in each restaurant's local MySQL database:
+### Single-Row State Table (`vaidi_cloud_sync_state`)
 ```sql
 CREATE TABLE IF NOT EXISTS `vaidi_cloud_sync_state` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
@@ -178,122 +299,59 @@ CREATE TABLE IF NOT EXISTS `vaidi_cloud_sync_state` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-### 2. POS Hook Points (Triggering `markDirty`)
-Whenever an operational event occurs in POS, it calls `CloudSyncHelper::markDirty($restaurantId, $reason)`:
-- **Bill Generated / Green Table:** `apis/backend/models/Utility.php` (`insertOrderBilling()`) ➔ `'bill_printed'`
-- **Order Settled & Paid:** `apis/backend/controllers/ApiController.php` (`actionSettleOrder()`) ➔ `'order_settled'`
-- **Manual Settlement Change:** `frontend/controllers/CompletedOrdersController.php` ➔ `'order_settled'`
-- **KOT Punched or Items Voided:** `apis/backend/models/Utility.php` (`insertOrderItems()`) ➔ `'item_voided'` / `'item_added'`
-- **Firm Master / Addon Toggled:** `backend/controllers/RestaurantMasterController.php` ➔ Calls `CloudSyncHelper::refreshSnapshot()` to broadcast changes in `< 100ms`.
+### Event Triggers Calling `CloudSyncHelper::markDirty()`:
+- **Bill Generated / Green Table:** `apis/backend/models/Utility.php` (`insertOrderBilling()`)
+- **Order Settled & Paid:** `apis/backend/controllers/ApiController.php` (`actionSettleOrder()`)
+- **Manual Settlement Change:** `frontend/controllers/CompletedOrdersController.php`
+- **KOT Punched or Items Voided:** `apis/backend/models/Utility.php` (`insertOrderItems()`)
+- **Firm Master Addon Toggled:** `backend/controllers/RestaurantMasterController.php`
 
 ---
 
-## 7. Step-by-Step Developer Setup Guide
+## 10. Step-by-Step Developer Setup Guide
 
-### Prerequisites
-- **PHP:** 8.1 or higher (PHP 8.3 recommended) with `pdo_mysql`, `curl`, `json` extensions.
-- **Node.js:** v18 or v24 LTS with `npm`.
-- **MySQL:** 8.0 or MariaDB 10.4+.
-- **Web Server:** Laragon, Apache, or Nginx.
-
----
-
-### Step A: Local POS Integration (`laragon/www/aaharin`)
-
-1. **Verify Console Controller Mapping:**
-   In `console/config/main.php`, ensure `'cloud-sync'` is mapped:
-   ```php
-   'controllerMap' => [
-       'cloud-sync' => [
-           'class' => 'console\controllers\CloudSyncController',
-       ],
-   ],
-   ```
-
-2. **Verify Addon in Firm Master:**
-   In AaharIN Admin (`/restaurant-master/update/4`):
-   Under **On-Demand Addon Features**, toggle **"Cloud Sync Real-time Dashboard"** to **ACTIVE**.
-
-3. **Test One-Time Push via CLI:**
+### Local POS Setup:
+1. **Enable Feature in Firm Master:**  
+   Open `/restaurant-master/update/:id`, navigate to **On-Demand Addon Features**, toggle **Cloud Sync Real-time Dashboard** to ON, and enter Master PIN `151225` to generate a License Key.
+2. **Run One-Time Manual Push:**
    ```bash
    php yii cloud-sync/push 4 --force
    ```
-   *Expected Output: `[SUCCESS] Live snapshot synced successfully to cloud (HTTP 200)`*
-
-4. **Start the Continuous Watcher Daemon:**
+3. **Start the Watcher Daemon:**
    ```bash
    php yii cloud-sync/watch 4
    ```
-   *This silent loop monitors `dirty = 1` every 2 seconds with near-zero CPU consumption.*
 
----
-
-### Step B: Cloud Backend Setup (`aaharin-cloud/backend`)
-
-1. **Install Dependencies:**
+### Cloud Backend Setup:
+1. **Install Dependencies & Start Server:**
    ```bash
    cd d:\VAIDITECH\aaharin-cloud\backend
    npm install
-   ```
-
-2. **Environment Configuration (`.env`):**
-   Create a `.env` file in `aaharin-cloud/backend`:
-   ```env
-   PORT=4000
-   NODE_ENV=production
-   JWT_SECRET=aaharin_jwt_secure_key_2026
-   SYNC_API_KEY=aaharin_firm_master_token_2026
-
-   # Database Credentials for Historical Date Queries & Auth Lookups
-   DB_HOST=127.0.0.1
-   DB_USER=root
-   DB_PASSWORD=1234
-   DB_NAME=sharmaji
-   ```
-
-3. **Run Automated Test Suite:**
-   ```bash
    npm test
-   ```
-   *Verifies Unit, Integration, Schema Contract, and 50-Request Concurrency Breaker tests (17 Passed, 0 Failed).*
-
-4. **Start the Server:**
-   ```bash
    node src/server.js
-   # Or using PM2 for production:
-   # pm2 start src/server.js --name "aaharin-cloud-backend"
    ```
 
----
-
-### Step C: Frontend Dashboard & PWA Setup (`aaharin-cloud/frontend`)
-
-1. **Install Dependencies:**
+### Frontend PWA Setup:
+1. **Run Development Server:**
    ```bash
    cd d:\VAIDITECH\aaharin-cloud\frontend
    npm install
-   ```
-
-2. **Run in Development Mode:**
-   ```bash
    npm run dev
-   # Server runs at http://localhost:3000
    ```
-
-3. **Build for Production:**
+2. **Production Build:**
    ```bash
    npm run build
-   # Outputs optimized bundle with PWA assets to frontend/dist/
+   # Generates production PWA bundle in frontend/dist/
    ```
 
 ---
 
-## 8. API Reference
+## 11. API Reference & Real-Time SSE Stream
 
 ### 1. Ingest Snapshot (POS to Cloud)
 - **Endpoint:** `POST /api/v1/sync/push`
 - **Headers:**
-  - `x-api-key`: `aaharin_firm_master_token_2026`
+  - `x-api-key`: `AH-LIC-XXXXXXXXXXXX`
   - `x-restaurant-id`: `4`
   - `Content-Type`: `application/json`
 - **Response:** `200 OK`
@@ -309,90 +367,40 @@ Whenever an operational event occurs in POS, it calls `CloudSyncHelper::markDirt
 ### 2. Live SSE Real-Time Stream (Cloud to Dashboard)
 - **Endpoint:** `GET /api/v1/sync/stream/:restaurantId`
 - **Protocol:** `text/event-stream`
-- **Behavior:** Pushes state updates instantly whenever a bill, void, or table state changes.
+- **Headers:** `Authorization: Bearer <JWT_TOKEN>`
+- **Event Types:**
+  - `connected`: Handshake confirmation
+  - `state`: Authoritative floor snapshot
+  - `disabled`: Feature disabled event (triggers lock screen)
 
-### 3. Fallback Initial State Snapshot
-- **Endpoint:** `GET /api/v1/sync/live/:restaurantId`
-- **Response:** `200 OK` (Returns the latest cached snapshot).
-
-### 4. Historical Daily Business & Audit Report
-- **Endpoint:** `GET /api/v1/sync/historical/:restaurantId?date=YYYY-MM-DD`
-- **Response:** `200 OK`
-  ```json
-  {
-    "status": "OK",
-    "date": "2026-11-18",
-    "summary": {
-      "total_bills": 3,
-      "total_revenue": 981.00,
-      "total_discount": 0.00,
-      "total_tax": 46.72,
-      "payment_modes": [
-        { "payment_mode": "Cash", "amount": 947.00 },
-        { "payment_mode": "Card", "amount": 34.00 }
-      ]
-    },
-    "top_selling_items": [
-      { "item_name": "CHHOLEY BHATURE", "qty": 4, "revenue": 491.44 },
-      { "item_name": "MASALA DOSA", "qty": 4, "revenue": 342.84 }
-    ],
-    "settlements": [ ... ],
-    "voids": [ ... ],
-    "available_dates": [ ... ]
-  }
-  ```
+### 3. Owner Login (Edge Auto-Provisioned)
+- **Endpoint:** `POST /api/v1/auth/login`
+- **Body:** `{ "identifier": "9893662000", "password": "...", "restaurantId": 4 }`
+- **Response:** `200 OK` with JWT token and restaurant profile.
 
 ---
 
-## 9. Production Server & VPS Deployment
+## 12. PWA Mobile Installation (Android & iOS)
 
-When deploying to a public cloud VPS (Ubuntu / Debian / CentOS with Nginx):
+The Companion Dashboard is fully configured as a standalone Progressive Web App (PWA):
 
-```nginx
-# Nginx Configuration (/etc/nginx/sites-available/aaharin)
+### Android (Chrome / Edge / Firefox):
+- When opened on Android, the app automatically triggers a native **"Install AaharIN Companion"** install prompt.
+- Tapping **Install** places a high-resolution app icon on the home screen.
+- Launches in standalone mode without browser URL bars or navigation buttons.
 
-# 1. Frontend PWA Dashboard (https://live.aaharin.com)
-server {
-    server_name live.aaharin.com;
-    root /var/www/aaharin-cloud/frontend/dist;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # Cache static PWA assets
-    location ~* \.(js|css|png|jpg|jpeg|gif|svg|ico|webmanifest)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-    }
-}
-
-# 2. Backend Cloud Ingestion & SSE Hub (https://api.aaharin.com)
-server {
-    server_name api.aaharin.com;
-
-    location / {
-        proxy_pass http://127.0.0.1:4000;
-        proxy_http_version 1.1;
-        
-        # Mandatory headers for SSE (Server-Sent Events) Streaming
-        proxy_set_header Connection '';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_buffering off;
-        proxy_cache off;
-        chunked_transfer_encoding off;
-    }
-}
-```
+### iOS (Apple Safari):
+1. Open the dashboard URL in **Safari** (`https://live.aaharin.com`).
+2. Tap the **Share** button (box with an arrow pointing up) at the bottom of the screen.
+3. Scroll down and tap **"Add to Home Screen"** (`+`).
+4. Tap **Add** in the top-right corner.
+5. The app launches full-screen with native iOS smooth animations and persistent local session.
 
 ---
 
-## 10. Running the Sync Daemon as a Production Service
+## 13. Production Deployment & Systemd Service
 
-### On Linux VPS: `systemd` Service
+### Linux VPS: Systemd Service for Watcher Daemon
 Create `/etc/systemd/system/aaharin-sync@.service`:
 ```ini
 [Unit]
@@ -415,38 +423,26 @@ Enable and start for Restaurant #4:
 sudo systemctl enable --now aaharin-sync@4
 ```
 
-### On Windows Desktop: Windows Task Scheduler
-In the InnoSetup installer (`installer.iss`), register a silent task triggered on Windows User Login:
+### Windows Desktop: Silent Task Scheduler
+In the InnoSetup installer (`installer.iss`), register a silent task on Windows User Login:
 ```powershell
 schtasks /Create /TN "AaharinCloudSync_4" /TR "D:\VAIDITECH\laragon\bin\php\php-8.3.16-Win32-vs16-x64\php.exe D:\VAIDITECH\laragon\www\aaharin\yii cloud-sync/watch 4" /SC ONLOGON /RL HIGHEST /F
 ```
 
 ---
 
-## 11. Troubleshooting & FAQ for New Developers
+## 14. Troubleshooting & FAQ
 
-### Q1: `Unknown command: cloud-sync/watch`
-- **Cause:** Controller map is missing in `console/config/main.php`.
-- **Fix:** Add `'cloud-sync' => ['class' => 'console\controllers\CloudSyncController']` under `controllerMap`.
+### Q1: Owner login shows "Invalid mobile number or username. Account not found."
+- **Cause:** The local POS has not pushed its first snapshot since the feature was enabled, or the cloud server was restarted before a push occurred.
+- **Fix:** In local POS, run `php yii cloud-sync/push <id> --force` to send the `owner_accounts` payload to the cloud ingestion hub.
 
-### Q2: Yesterday's sales showing on today's dashboard
-- **Cause:** Fallback in older `sync_worker.php` versions queried `MAX(created_on)` when `total_bills === 0`.
-- **Fix:** Removed. Today's sales strictly reflect `CURDATE()` / active business date and reset to ₹0.00 / 0 bills.
+### Q2: "Cloud Sync Addon Disabled" appears on mobile dashboard
+- **Cause:** In Firm Master (`/restaurant-master/update/:id`), the "Cloud Sync Real-time Dashboard" feature toggle is turned OFF.
+- **Fix:** Toggle the addon to ACTIVE and ensure a valid License Key is present.
 
-### Q3: Addon disabled in Firm Master but dashboard stays Live
-- **Cause:** Local watcher daemon cached old code or `refreshSnapshot()` didn't push.
-- **Fix:** `sync_worker.php` inspects `vaidi_restaurant_master.addon_features`. When disabled, it pushes `disabled: true` and the dashboard renders the locked banner.
-
-### Q4: Duplicate "Table TABLE 3" label on cards
-- **Cause:** Database `mode_name` already contains "TABLE 3" or "Takeaway", and frontend was prepending "Table ".
-- **Fix:** Display exact `mode_name` without hardcoded prefixes.
-
----
-
-## 12. Security & Compliance
-- **Zero Plaintext Passwords:** Passwords hashed with BCrypt.
-- **Micro-Timeout Guards:** All cURL requests to cloud are limited to 1500ms to guarantee zero freezing.
-- **No Direct Table Modification:** Background daemon accesses DB via read-only SELECT queries; only updates the single `vaidi_cloud_sync_state` record.
+### Q3: How much disk space does `vaidi_cloud_sync_state` consume?
+- **Answer:** Exactly **~25 KB per restaurant**. It uses `ON DUPLICATE KEY UPDATE` to overwrite the existing record on each change, guaranteeing zero database bloating over months or years of operation.
 
 ---
 
