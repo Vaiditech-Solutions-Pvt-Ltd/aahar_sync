@@ -17,10 +17,16 @@ import {
   Coffee,
   AlertTriangle,
   Calendar,
-  ChevronLeft,
-  RefreshCw,
 } from 'lucide-react';
-import { fetchHistoricalReport } from '../services/api';
+
+const getLocalTodayStr = () => {
+  const now = new Date();
+  return [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+};
 
 const safeTimeMs = (ts) => {
   if (!ts) return 0;
@@ -39,13 +45,8 @@ export const HistoryView = ({
   tables = [],
   onSelectOrder,
   initialFilter = 'all',
-  restaurantId,
 }) => {
-  const todayStr = new Date().toISOString().substring(0, 10);
-  const [selectedDate, setSelectedDate] = useState(todayStr);
-  const [dateFilterMode, setDateFilterMode] = useState('today'); // 'today' | 'custom' | 'all'
-  const [historicalSettlements, setHistoricalSettlements] = useState(null);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  const todayStr = getLocalTodayStr();
 
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -57,77 +58,31 @@ export const HistoryView = ({
     }
   }, [initialFilter]);
 
-  // When selectedDate is changed to a past date, fetch from backend
-  useEffect(() => {
-    if (dateFilterMode === 'all') {
-      setHistoricalSettlements(null);
-      return;
-    }
-
-    if (selectedDate === todayStr) {
-      setHistoricalSettlements(null);
-      return;
-    }
-
-    if (!restaurantId || !selectedDate) return;
-
-    let isMounted = true;
-    setLoadingHistory(true);
-    fetchHistoricalReport(restaurantId, selectedDate)
-      .then((res) => {
-        if (!isMounted) return;
-        if (res?.settlements) {
-          setHistoricalSettlements(res.settlements);
-        } else {
-          setHistoricalSettlements([]);
-        }
-      })
-      .catch(() => {
-        if (isMounted) setHistoricalSettlements([]);
-      })
-      .finally(() => {
-        if (isMounted) setLoadingHistory(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedDate, dateFilterMode, restaurantId, todayStr]);
-
-  // Determine active settlements source
+  // Filter settlements strictly for today
   const effectiveSettlements = useMemo(() => {
-    if (dateFilterMode === 'all') {
-      return settlements || [];
-    }
-    if (historicalSettlements !== null) {
-      return historicalSettlements;
-    }
-    // Filter settlements strictly for today
     return (settlements || []).filter((st) => {
-      const ts = String(st.settled_at || st.order_created_on || '');
-      return ts.startsWith(todayStr);
+      const ts = String(st.settled_at || st.billed_on || st.created_on || st.order_created_on || '');
+      return !ts || ts.startsWith(todayStr);
     });
-  }, [dateFilterMode, historicalSettlements, settlements, todayStr]);
+  }, [settlements, todayStr]);
 
-  // Combine running orders and completed settlements into unified stream
+  // Combine running orders and completed settlements into unified live today stream
   const allOrdersList = useMemo(() => {
     const list = [];
 
-    // 1. Only include running orders if viewing Today or All Dates
-    if (dateFilterMode === 'today' || dateFilterMode === 'all' || selectedDate === todayStr) {
-      (runningOrders || []).forEach((ro) => {
-        list.push({
-          ...ro,
-          is_completed: false,
-          display_status: ro.is_billed ? 'Billed' : 'Running',
-          timestamp: ro.billed_on || ro.created_on || '',
-          grand_total: ro.grand_total || ro.billed_amount || 0,
-          staff_name: ro.captain || ro.staff_name || 'Staff',
-        });
+    // 1. Live active/billed running orders
+    (runningOrders || []).forEach((ro) => {
+      list.push({
+        ...ro,
+        is_completed: false,
+        display_status: ro.is_billed ? 'Billed' : 'Running',
+        timestamp: ro.billed_on || ro.created_on || '',
+        grand_total: ro.grand_total || ro.billed_amount || 0,
+        staff_name: ro.captain || ro.staff_name || 'Staff',
       });
-    }
+    });
 
-    // 2. Add completed settlements / invoices
+    // 2. Today's completed settlements / invoices
     effectiveSettlements.forEach((st) => {
       list.push({
         ...st,
@@ -141,7 +96,7 @@ export const HistoryView = ({
 
     // Sort newest first safely
     return list.sort((a, b) => safeTimeMs(b.timestamp) - safeTimeMs(a.timestamp));
-  }, [effectiveSettlements, runningOrders, dateFilterMode, selectedDate, todayStr]);
+  }, [effectiveSettlements, runningOrders]);
 
   // Counts for pills
   const paidCount = effectiveSettlements.filter((s) => !s.is_due).length;
@@ -175,87 +130,20 @@ export const HistoryView = ({
     });
   }, [allOrdersList, filter, searchTerm]);
 
-  const handleDateSelect = (newDate) => {
-    setSelectedDate(newDate);
-    if (newDate === todayStr) {
-      setDateFilterMode('today');
-    } else {
-      setDateFilterMode('custom');
-    }
-  };
-
   return (
     <div className="space-y-3.5 pb-24">
-      {/* 1. Date Scope Selector Bar */}
-      <div className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 scrollbar-none">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pl-1 pr-1.5 hidden sm:inline">
-            Scope:
+      {/* 1. Today Live Stream Header Strip */}
+      <div className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-sm flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <span className="text-xs font-extrabold text-slate-800 tracking-tight">
+            Today&apos;s Live Orders & Bills
           </span>
-
-          <button
-            onClick={() => {
-              setDateFilterMode('today');
-              setSelectedDate(todayStr);
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'today'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Today's Orders
-          </button>
-
-          <button
-            onClick={() => {
-              const y = new Date();
-              y.setDate(y.getDate() - 1);
-              const yStr = y.toISOString().substring(0, 10);
-              handleDateSelect(yStr);
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'custom' && selectedDate !== todayStr
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Yesterday
-          </button>
-
-          <button
-            onClick={() => {
-              setDateFilterMode('all');
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'all'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            All Recent
-          </button>
         </div>
 
-        {/* Date Input for Any Date */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500 transition-all">
-            <Calendar className="w-3.5 h-3.5 text-blue-600 mr-1.5 pointer-events-none" />
-            <input
-              type="date"
-              max={todayStr}
-              value={dateFilterMode === 'all' ? '' : selectedDate}
-              onChange={(e) => handleDateSelect(e.target.value)}
-              className="text-xs font-bold text-slate-800 bg-transparent border-none p-0 focus:outline-none cursor-pointer"
-            />
-          </div>
-
-          {loadingHistory && (
-            <div className="flex items-center gap-1 text-[11px] font-bold text-blue-600">
-              <RefreshCw className="w-3 h-3 animate-spin" />
-              <span>Fetching...</span>
-            </div>
-          )}
+        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
+          <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+          <span className="text-xs font-bold text-slate-800">{todayStr}</span>
         </div>
       </div>
 

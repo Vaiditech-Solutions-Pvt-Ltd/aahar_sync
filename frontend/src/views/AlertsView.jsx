@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useMemo } from 'react';
 import {
   ShieldAlert,
   Clock,
@@ -8,73 +8,30 @@ import {
   Tag,
   Receipt,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
-  RefreshCw,
 } from 'lucide-react';
-import { fetchHistoricalReport } from '../services/api';
 
-export const AlertsView = ({ alerts = [], discountAudits = [], restaurantId }) => {
-  const todayStr = new Date().toISOString().substring(0, 10);
-  const [selectedDate, setSelectedDate] = useState(todayStr);
-  const [dateFilterMode, setDateFilterMode] = useState('today'); // 'today' | 'custom' | 'all'
-  const [historicalAlerts, setHistoricalAlerts] = useState(null);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+const getLocalTodayStr = () => {
+  const now = new Date();
+  return [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+};
+
+export const AlertsView = ({ alerts = [], discountAudits = [] }) => {
+  const todayStr = getLocalTodayStr();
 
   const safeAlerts = alerts || [];
   const safeDiscounts = discountAudits || [];
 
-  // When selectedDate is changed to a past date, fetch from backend
-  useEffect(() => {
-    if (dateFilterMode === 'all') {
-      setHistoricalAlerts(null);
-      return;
-    }
-
-    if (selectedDate === todayStr) {
-      setHistoricalAlerts(null);
-      return;
-    }
-
-    if (!restaurantId || !selectedDate) return;
-
-    let isMounted = true;
-    setLoadingHistory(true);
-    fetchHistoricalReport(restaurantId, selectedDate)
-      .then((res) => {
-        if (!isMounted) return;
-        if (res?.voids) {
-          setHistoricalAlerts(res.voids);
-        } else {
-          setHistoricalAlerts([]);
-        }
-      })
-      .catch(() => {
-        if (isMounted) setHistoricalAlerts([]);
-      })
-      .finally(() => {
-        if (isMounted) setLoadingHistory(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedDate, dateFilterMode, restaurantId, todayStr]);
-
-  // Determine active alerts source
+  // Filter alerts strictly for today
   const effectiveAlerts = useMemo(() => {
-    if (dateFilterMode === 'all') {
-      return safeAlerts;
-    }
-    if (historicalAlerts !== null) {
-      return historicalAlerts;
-    }
-    // Filter alerts strictly for today
     return safeAlerts.filter((a) => {
       const ts = String(a.modified_on || a.created_on || '');
-      return ts.startsWith(todayStr);
+      return !ts || ts.startsWith(todayStr);
     });
-  }, [dateFilterMode, historicalAlerts, safeAlerts, todayStr]);
+  }, [safeAlerts, todayStr]);
 
   const totalVoidAmount = useMemo(() => {
     return effectiveAlerts.reduce((sum, a) => {
@@ -88,99 +45,30 @@ export const AlertsView = ({ alerts = [], discountAudits = [], restaurantId }) =
   }, [effectiveAlerts]);
 
   const effectiveDiscounts = useMemo(() => {
-    if (dateFilterMode === 'all') return safeDiscounts;
-    if (selectedDate !== todayStr) return [];
     return safeDiscounts.filter((d) => {
       const ts = String(d.created_on || '');
-      return ts.startsWith(todayStr);
+      return !ts || ts.startsWith(todayStr);
     });
-  }, [dateFilterMode, selectedDate, safeDiscounts, todayStr]);
+  }, [safeDiscounts, todayStr]);
 
   const totalDiscountGiven = useMemo(() => {
     return effectiveDiscounts.reduce((sum, d) => sum + parseFloat(d.discount_amount || '0'), 0);
   }, [effectiveDiscounts]);
 
-  const handleDateSelect = (newDate) => {
-    setSelectedDate(newDate);
-    if (newDate === todayStr) {
-      setDateFilterMode('today');
-    } else {
-      setDateFilterMode('custom');
-    }
-  };
-
   return (
     <div className="space-y-3.5 pb-24">
-      {/* 1. Date Scope Selector Bar */}
-      <div className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 scrollbar-none">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pl-1 pr-1.5 hidden sm:inline">
-            Scope:
+      {/* 1. Today Live Header Strip */}
+      <div className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-sm flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+          <span className="text-xs font-extrabold text-slate-800 tracking-tight">
+            Today&apos;s Live Audit & Voids
           </span>
-
-          <button
-            onClick={() => {
-              setDateFilterMode('today');
-              setSelectedDate(todayStr);
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'today'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Today's Voids
-          </button>
-
-          <button
-            onClick={() => {
-              const y = new Date();
-              y.setDate(y.getDate() - 1);
-              const yStr = y.toISOString().substring(0, 10);
-              handleDateSelect(yStr);
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'custom' && selectedDate !== todayStr
-                ? 'bg-rose-600 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Yesterday
-          </button>
-
-          <button
-            onClick={() => {
-              setDateFilterMode('all');
-            }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-              dateFilterMode === 'all'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            All Recent
-          </button>
         </div>
 
-        {/* Date Input for Any Date */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 focus-within:ring-2 focus-within:ring-rose-500/20 focus-within:border-rose-500 transition-all">
-            <Calendar className="w-3.5 h-3.5 text-rose-600 mr-1.5 pointer-events-none" />
-            <input
-              type="date"
-              max={todayStr}
-              value={dateFilterMode === 'all' ? '' : selectedDate}
-              onChange={(e) => handleDateSelect(e.target.value)}
-              className="text-xs font-bold text-slate-800 bg-transparent border-none p-0 focus:outline-none cursor-pointer"
-            />
-          </div>
-
-          {loadingHistory && (
-            <div className="flex items-center gap-1 text-[11px] font-bold text-rose-600">
-              <RefreshCw className="w-3 h-3 animate-spin" />
-              <span>Fetching...</span>
-            </div>
-          )}
+        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
+          <Calendar className="w-3.5 h-3.5 text-rose-600" />
+          <span className="text-xs font-bold text-slate-800">{todayStr}</span>
         </div>
       </div>
 

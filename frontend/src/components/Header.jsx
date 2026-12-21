@@ -83,14 +83,19 @@ export const Header = ({
                           setDropdownOpen(false);
                         }}
                         className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between transition-colors ${
-                          r.id === currentRestaurantId
+                          String(r.id) === String(currentRestaurantId)
                             ? 'bg-blue-50 text-blue-700 font-bold'
                             : 'text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        <span className="truncate">{r.name}</span>
-                        {r.id === currentRestaurantId && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+                        <div className="min-w-0">
+                          <span className="truncate block">{r.name || r.restaurant_name}</span>
+                          {r.city && (
+                            <span className="text-[10px] text-slate-400 font-medium block truncate">{r.city}</span>
+                          )}
+                        </div>
+                        {String(r.id) === String(currentRestaurantId) && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-blue-600 flex-shrink-0" />
                         )}
                       </button>
                     ))}

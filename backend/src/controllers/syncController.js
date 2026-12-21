@@ -240,34 +240,45 @@ exports.getHistoricalReport = async (req, res) => {
       const snapSummary = snap.today_summary || {};
       const snapDate = snapSummary.date || '';
 
-      // If server DB returned 0 bills OR no rows found, use the rich snapshot from Local POS!
-      if (totalBills === 0 && snapSummary.total_bills > 0) {
-        finalSummary = {
-          date: snapDate || date,
-          total_bills: parseInt(snapSummary.total_bills || 0, 10),
-          total_revenue: parseFloat(snapSummary.total_revenue || 0),
-          total_discount: parseFloat(snapSummary.total_discount || 0),
-          total_tax: parseFloat(snapSummary.total_tax || 0),
-          payment_modes: snapSummary.payment_modes || [],
-        };
+      // Strict Today Live matching: only return live snapshot data when requested date matches snapDate
+      if (snapDate === date) {
+        if (totalBills === 0 && snapSummary.total_bills > 0) {
+          finalSummary = {
+            date: snapDate,
+            total_bills: parseInt(snapSummary.total_bills || 0, 10),
+            total_revenue: parseFloat(snapSummary.total_revenue || 0),
+            total_discount: parseFloat(snapSummary.total_discount || 0),
+            total_tax: parseFloat(snapSummary.total_tax || 0),
+            payment_modes: snapSummary.payment_modes || [],
+          };
+        }
+
+        if (finalTopItems.length === 0 && Array.isArray(snap.top_selling_items) && snap.top_selling_items.length > 0) {
+          finalTopItems = snap.top_selling_items.map(it => ({
+            item_name: it.item_name,
+            qty: parseFloat(it.qty || it.total_qty || 0),
+            revenue: parseFloat(it.revenue || it.total_revenue || 0),
+          }));
+        }
       }
 
-      if (finalTopItems.length === 0 && Array.isArray(snap.top_selling_items) && snap.top_selling_items.length > 0) {
-        finalTopItems = snap.top_selling_items.map(it => ({
-          item_name: it.item_name,
-          qty: parseFloat(it.qty || it.total_qty || 0),
-          revenue: parseFloat(it.revenue || it.total_revenue || 0),
-        }));
+      if (finalSettlements.length === 0 && Array.isArray(snap.recent_settlements)) {
+        finalSettlements = snap.recent_settlements.filter(s =>
+          String(s.settled_at || s.billed_on || s.created_on || '').startsWith(date)
+        );
       }
 
-      if (finalSettlements.length === 0 && Array.isArray(snap.recent_settlements) && snap.recent_settlements.length > 0) {
-        finalSettlements = snap.recent_settlements;
-      }
-
-      if (finalVoids.length === 0 && Array.isArray(snap.audit_alerts) && snap.audit_alerts.length > 0) {
-        finalVoids = snap.audit_alerts;
+      if (finalVoids.length === 0 && Array.isArray(snap.audit_alerts)) {
+        finalVoids = snap.audit_alerts.filter(v =>
+          String(v.modified_on || v.created_on || '').startsWith(date)
+        );
       }
     }
+
+    const dbAvailDates = availableDates.map(d => ({
+      date: d.dt ? new Date(d.dt).toISOString().substring(0, 10) : '',
+      bills: d.bills
+    })).filter(d => d.date);
 
     return res.status(200).json({
       status: 'OK',
@@ -278,10 +289,7 @@ exports.getHistoricalReport = async (req, res) => {
       settlements: finalSettlements,
       voids: finalVoids,
       day_end_status: dayEndRows[0] || { is_closed: 0 },
-      available_dates: availableDates.map(d => ({
-        date: d.dt ? new Date(d.dt).toISOString().substring(0, 10) : '',
-        bills: d.bills
-      })).filter(d => d.date),
+      available_dates: dbAvailDates,
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || 'Failed to fetch historical report.' });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -14,16 +14,20 @@ import {
   Award,
   CheckCircle2,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
-  RefreshCw,
 } from 'lucide-react';
-import { fetchHistoricalReport } from '../services/api';
+
+const getLocalTodayStr = () => {
+  const now = new Date();
+  return [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+};
 
 export const DayReportModal = ({
   isOpen,
   onClose,
-  restaurantId,
   restaurantName = 'Restaurant',
   summary = {},
   topSellingItems = [],
@@ -31,57 +35,16 @@ export const DayReportModal = ({
 }) => {
   if (!isOpen) return null;
 
-  const todayStr = new Date().toISOString().substring(0, 10);
-  const [selectedDate, setSelectedDate] = useState(() => summary?.date || todayStr);
-  const [loading, setLoading] = useState(false);
-  const [reportData, setReportData] = useState(null);
-
-  // When modal opens or summary changes, initialize
-  useEffect(() => {
-    if (summary?.date) {
-      setSelectedDate(summary.date);
-    }
-  }, [summary?.date]);
-
-  // Fetch report whenever selectedDate changes
-  useEffect(() => {
-    if (!selectedDate || !restaurantId) return;
-
-    let isMounted = true;
-    setLoading(true);
-    fetchHistoricalReport(restaurantId, selectedDate)
-      .then((res) => {
-        if (!isMounted) return;
-        if (res?.status === 'OK') {
-          setReportData(res);
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to load date report:', err);
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedDate, restaurantId]);
-
-  const activeSummary = (reportData && reportData.summary && (Number(reportData.summary.total_bills) > 0 || Number(reportData.summary.total_revenue) > 0))
-    ? reportData.summary
-    : (summary && (Number(summary.total_bills) > 0 || Number(summary.total_revenue) > 0) ? summary : (reportData?.summary || summary || {}));
-  const activeTopItems = (reportData && Array.isArray(reportData.top_selling_items) && reportData.top_selling_items.length > 0)
-    ? reportData.top_selling_items
-    : (topSellingItems || []);
-  const activeDayEnd = reportData ? reportData.day_end_status : (dayEndStatus || {});
+  const todayStr = getLocalTodayStr();
+  const dateStr = summary?.date || todayStr;
+  const activeSummary = summary || {};
+  const activeTopItems = topSellingItems || [];
+  const activeDayEnd = dayEndStatus || {};
 
   const totalBills = activeSummary.total_bills || 0;
   const totalRevenue = Number(activeSummary.total_revenue || 0);
   const totalDiscount = Number(activeSummary.total_discount || 0);
   const totalTax = Number(activeSummary.total_tax || 0);
-  const dateStr = selectedDate || activeSummary.date || todayStr;
-  const isViewingToday = dateStr === todayStr;
 
   const avgTicket = totalBills > 0 ? (totalRevenue / totalBills).toFixed(0) : 0;
   const maxQty = (activeTopItems || []).reduce((max, it) => Math.max(max, it.total_qty || it.qty || 0), 1);
@@ -99,17 +62,6 @@ export const DayReportModal = ({
     window.print();
   };
 
-  const shiftDate = (days) => {
-    try {
-      const d = new Date(selectedDate);
-      d.setDate(d.getDate() + days);
-      const newStr = d.toISOString().substring(0, 10);
-      if (newStr <= todayStr) {
-        setSelectedDate(newStr);
-      }
-    } catch (_) {}
-  };
-
   return (
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-sm print:p-0 print:bg-white">
@@ -125,9 +77,9 @@ export const DayReportModal = ({
           <div className="p-4 sm:p-5 border-b border-slate-100 bg-slate-50/80 space-y-3 print:border-b-2 print:border-slate-800">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className={`w-2.5 h-2.5 rounded-full ${isViewingToday ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500'}`} />
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
                 <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
-                  Daily Business & Sales Audit Report
+                  Today&apos;s Live Business & Sales Audit
                 </h3>
               </div>
 
@@ -148,70 +100,28 @@ export const DayReportModal = ({
               </div>
             </div>
 
-            {/* Date Switcher & Meta Ribbon */}
+            {/* Today Live Date Badge */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <span className="font-bold text-slate-800">{restaurantName}</span>
                 <span>•</span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-white text-slate-700">
-                  Day End: {activeDayEnd.status || (isViewingToday ? 'In Progress' : 'Closed')}
+                  Day End: {activeDayEnd.status || 'In Progress'}
                 </span>
               </div>
 
-              {/* Interactive Date Picker Controls */}
-              <div className="flex items-center gap-1.5 print:hidden">
-                <button
-                  type="button"
-                  onClick={() => shiftDate(-1)}
-                  title="Previous Day"
-                  className="w-7 h-7 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer transition-colors shadow-sm"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-
-                <div className="relative flex items-center bg-white border border-slate-200 rounded-xl px-2.5 py-1 shadow-sm hover:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/20 transition-all">
-                  <Calendar className="w-3.5 h-3.5 text-blue-600 mr-1.5 pointer-events-none" />
-                  <input
-                    type="date"
-                    max={todayStr}
-                    value={dateStr}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    className="text-xs font-bold text-slate-800 bg-transparent border-none p-0 focus:outline-none cursor-pointer"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => shiftDate(1)}
-                  disabled={dateStr >= todayStr}
-                  title="Next Day"
-                  className="w-7 h-7 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40 shadow-sm"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-
-                {!isViewingToday && (
-                  <button
-                    onClick={() => setSelectedDate(todayStr)}
-                    className="px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-extrabold border border-blue-200 transition-colors cursor-pointer"
-                  >
-                    Today
-                  </button>
-                )}
+              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1 shadow-sm">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="text-xs font-bold text-slate-800">{dateStr}</span>
+                <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md uppercase">
+                  Today Live
+                </span>
               </div>
             </div>
           </div>
 
           {/* Report Body */}
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4 sm:space-y-5 flex-1 relative">
-            {loading && (
-              <div className="absolute inset-0 bg-white/70 backdrop-blur-xs flex items-center justify-center z-20">
-                <div className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white rounded-2xl text-xs font-bold shadow-xl">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Loading {dateStr} Report...</span>
-                </div>
-              </div>
-            )}
 
             {/* 1. Core KPIs Bento Ribbon */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

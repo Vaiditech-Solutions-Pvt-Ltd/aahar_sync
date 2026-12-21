@@ -49,7 +49,12 @@ export function App() {
   const [user, setUser] = useState(() => authStorage.getUser());
   const [selectedRestaurantId, setSelectedRestaurantId] = useState(() => {
     const savedUser = authStorage.getUser();
-    return savedUser?.primaryRestaurantId || savedUser?.restaurants?.[0]?.id || null;
+    const list = savedUser?.restaurants || [];
+    const savedRid = localStorage.getItem('aaharin_selected_rid');
+    if (savedRid && list.some((r) => String(r.id) === String(savedRid))) {
+      return list.find((r) => String(r.id) === String(savedRid)).id;
+    }
+    return savedUser?.primaryRestaurantId || list[0]?.id || null;
   });
 
   const [activeTab, setActiveTab] = useState('floor'); // 'floor' | 'history' | 'alerts'
@@ -115,6 +120,13 @@ export function App() {
     }
 
     let unsubscribe = null;
+
+    // Reset per-outlet UI & alert tracking refs cleanly on outlet switch
+    lastAlertIdRef.current = null;
+    lastLiveVoidCountRef.current = null;
+    setDrawerTable(null);
+    setDrawerOrder(null);
+    setActiveAlertBanner(null);
 
     // 1. Initial REST snapshot
     fetchLiveState(selectedRestaurantId)
@@ -223,6 +235,7 @@ export function App() {
   const handleLogout = () => {
     authStorage.clearToken();
     authStorage.clearUser();
+    localStorage.removeItem('aaharin_selected_rid');
     setUser(null);
     setPayload(null);
     setSelectedRestaurantId(null);
@@ -249,6 +262,7 @@ export function App() {
           authStorage.setUser(loggedInUser);
           setUser(loggedInUser);
           const firstRid = loggedInUser.primaryRestaurantId || loggedInUser.restaurants?.[0]?.id || null;
+          if (firstRid) localStorage.setItem('aaharin_selected_rid', String(firstRid));
           setSelectedRestaurantId(firstRid);
         }}
       />
@@ -326,6 +340,7 @@ export function App() {
         }
         currentRestaurantId={selectedRestaurantId}
         onSelectRestaurant={(id) => {
+          localStorage.setItem('aaharin_selected_rid', String(id));
           setSelectedRestaurantId(id);
           setPayload(null);
         }}
