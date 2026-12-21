@@ -45,8 +45,9 @@ export const HistoryView = ({
   tables = [],
   onSelectOrder,
   initialFilter = 'all',
+  businessDate = null,
 }) => {
-  const todayStr = getLocalTodayStr();
+  const todayStr = businessDate || getLocalTodayStr();
 
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -58,13 +59,8 @@ export const HistoryView = ({
     }
   }, [initialFilter]);
 
-  // Filter settlements strictly for today
-  const effectiveSettlements = useMemo(() => {
-    return (settlements || []).filter((st) => {
-      const ts = String(st.settled_at || st.billed_on || st.created_on || st.order_created_on || '');
-      return !ts || ts.startsWith(todayStr);
-    });
-  }, [settlements, todayStr]);
+  // Backend sync_worker already scopes settlements strictly to the active business day (12 AM or Day End)
+  const effectiveSettlements = useMemo(() => settlements || [], [settlements]);
 
   // Combine running orders and completed settlements into unified live today stream
   const allOrdersList = useMemo(() => {

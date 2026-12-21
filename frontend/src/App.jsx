@@ -496,7 +496,7 @@ export function App() {
                 </div>
               )}
 
-              {/* TAB 2: ORDERS HISTORY & LOGS (Full history with search & timeline) */}
+              {/* TAB 2: ORDERS HISTORY & LOGS (Full active-day stream with search & timeline) */}
               {activeTab === 'history' && (
                 <div className="transition-opacity duration-200">
                   <HistoryView
@@ -505,7 +505,7 @@ export function App() {
                     tables={activePayload.tables_map || []}
                     onSelectOrder={handleSelectTableOrOrder}
                     initialFilter={historyFilter}
-                    restaurantId={selectedRestaurantId}
+                    businessDate={activePayload.today_summary?.date}
                   />
                 </div>
               )}
@@ -516,7 +516,7 @@ export function App() {
                   <AlertsView
                     alerts={activePayload.audit_alerts || []}
                     discountAudits={activePayload.discount_audits || []}
-                    restaurantId={selectedRestaurantId}
+                    businessDate={activePayload.today_summary?.date}
                   />
                 </div>
               )}

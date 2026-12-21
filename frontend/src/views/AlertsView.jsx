@@ -19,19 +19,11 @@ const getLocalTodayStr = () => {
   ].join('-');
 };
 
-export const AlertsView = ({ alerts = [], discountAudits = [] }) => {
-  const todayStr = getLocalTodayStr();
+export const AlertsView = ({ alerts = [], discountAudits = [], businessDate = null }) => {
+  const todayStr = businessDate || getLocalTodayStr();
 
-  const safeAlerts = alerts || [];
-  const safeDiscounts = discountAudits || [];
-
-  // Filter alerts strictly for today
-  const effectiveAlerts = useMemo(() => {
-    return safeAlerts.filter((a) => {
-      const ts = String(a.modified_on || a.created_on || '');
-      return !ts || ts.startsWith(todayStr);
-    });
-  }, [safeAlerts, todayStr]);
+  // Backend sync_worker already scopes alerts & discounts strictly to the active business day (12 AM or Day End)
+  const effectiveAlerts = useMemo(() => alerts || [], [alerts]);
 
   const totalVoidAmount = useMemo(() => {
     return effectiveAlerts.reduce((sum, a) => {
@@ -44,12 +36,7 @@ export const AlertsView = ({ alerts = [], discountAudits = [] }) => {
     }, 0);
   }, [effectiveAlerts]);
 
-  const effectiveDiscounts = useMemo(() => {
-    return safeDiscounts.filter((d) => {
-      const ts = String(d.created_on || '');
-      return !ts || ts.startsWith(todayStr);
-    });
-  }, [safeDiscounts, todayStr]);
+  const effectiveDiscounts = useMemo(() => discountAudits || [], [discountAudits]);
 
   const totalDiscountGiven = useMemo(() => {
     return effectiveDiscounts.reduce((sum, d) => sum + parseFloat(d.discount_amount || '0'), 0);
